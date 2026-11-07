@@ -18,7 +18,8 @@ enum {
 };
 
 #define MEM_SIZE 0x4000000u
-extern uint8_t R[0x400];
+#define R_SIZE 0x1400u /* up to the x87 registers (control word 10A0h, ST0-7 1100h-117Fh) */
+extern uint8_t R[R_SIZE];
 extern uint8_t M[MEM_SIZE + 16];
 extern uint64_t wc_icount;
 extern int wc_trace;

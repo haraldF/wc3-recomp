@@ -156,6 +156,9 @@ generated and ignored.
   showed only there.
 - The C library's `int86()` writes `INT n; RET` on the stack and calls it: `run()` recognises those
   bytes and does the interrupt and the return.
+- `R[]` holds Ghidra's whole register space, the x87 registers too (control word 10A0h, ST0-7 from
+  1100h). It was 0x400 bytes, and they went past it into `M[]`, which followed: the FPU state lived
+  at linear CA0h-D80h (unused there; memory dumps differed only in those bytes after the fix).
 - x87: Ghidra's 10-byte ST registers carry doubles here (x87_* helpers in `wc_rt.h`, `flat32.cpp`);
   PcodeOp names: FLOAT_FLOAT2FLOAT, FLOAT_INT2FLOAT, FLOAT_TRUNC. The helpers are named x87_* since
   `fcvt` collided with libc's.
