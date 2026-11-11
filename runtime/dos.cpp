@@ -95,7 +95,7 @@ static void set_ax(uint64_t v)
 /* a value at a linear address, without the 1 MB wrap of mwr (the DTA can be above it in flat32) */
 static void put(uint32_t a, int size, uint32_t v)
 {
-	memcpy(M + a, &v, size);
+	memcpy(guest_ptr(a, (uint64_t)size), &v, size);
 }
 
 /* Read a NUL-terminated string at a linear address (DOS's DS:DX, in protected mode too). */
@@ -103,7 +103,7 @@ static void get_str(uint32_t addr, char *buf, size_t size)
 {
 	size_t i = 0;
 	for (; i + 1 < size; i++) {
-		buf[i] = (char)M[addr + i];
+		buf[i] = (char)*guest_ptr(addr + (uint32_t)i, 1);
 		if (!buf[i]) {
 			break;
 		}
@@ -322,13 +322,13 @@ static int find_next_cd(const char *pattern, uint8_t attr, uint32_t index)
 		char fcb[11];
 		to_fcb(e.name, fcb);
 		if (!fcb_match(pattern, fcb) || (e.dir && !(attr & 0x10))) continue;
-		M[dta + 0x15] = e.dir ? 0x11 : 0x21;
+		*guest_ptr(dta + 0x15, 1) = e.dir ? 0x11 : 0x21;
 		put(dta + 0x16, 2, e.date[3] << 11 | e.date[4] << 5 | e.date[5] / 2);
 		put(dta + 0x18, 2, (e.date[0] - 80) << 9 | e.date[1] << 5 | e.date[2]);
 		put(dta + 0x1a, 4, e.size);
 		int i = 0;
-		for (const char *c = e.name; *c && i < 12; c++) M[dta + 0x1e + i++] = (uint8_t)*c;
-		M[dta + 0x1e + i] = 0;
+		for (const char *c = e.name; *c && i < 12; c++) *guest_ptr(dta + 0x1e + i++, 1) = (uint8_t)*c;
+		*guest_ptr(dta + 0x1e + i, 1) = 0;
 		put(dta + 12, 4, n + 1);
 		ok();
 		return 1;
@@ -369,10 +369,11 @@ static int fcb_match(const char *pattern, const char *fcb)
 static void find_next(void)
 {
 	char pattern[11];
-	memcpy(pattern, M + dta + 1, 11);
-	uint8_t attr = M[dta];
+	const uint8_t *d = guest_ptr(dta, 16);
+	memcpy(pattern, d + 1, 11);
+	uint8_t attr = d[0];
 	uint32_t index;
-	memcpy(&index, M + dta + 12, 4);
+	memcpy(&index, d + 12, 4);
 	if (find_on_cd) {
 		find_next_cd(pattern, attr, index);
 		return;
@@ -396,13 +397,13 @@ static void find_next(void)
 		time_t t = std::chrono::system_clock::to_time_t(
 			std::chrono::time_point_cast<std::chrono::system_clock::duration>(std::chrono::file_clock::to_sys(mtime)));
 		struct tm tm = *localtime(&t);
-		M[dta + 0x15] = dir ? 0x10 : 0x20;
+		*guest_ptr(dta + 0x15, 1) = dir ? 0x10 : 0x20;
 		put(dta + 0x16, 2, tm.tm_hour << 11 | tm.tm_min << 5 | tm.tm_sec / 2);
 		put(dta + 0x18, 2, (tm.tm_year - 80) << 9 | (tm.tm_mon + 1) << 5 | tm.tm_mday);
 		put(dta + 0x1a, 4, dir ? 0 : (uint32_t)it->file_size(e2));
 		int i = 0;
-		for (const char *c = name; *c && i < 12; c++) M[dta + 0x1e + i++] = (uint8_t)toupper((unsigned char)*c);
-		M[dta + 0x1e + i] = 0;
+		for (const char *c = name; *c && i < 12; c++) *guest_ptr(dta + 0x1e + i++, 1) = (uint8_t)toupper((unsigned char)*c);
+		*guest_ptr(dta + 0x1e + i, 1) = 0;
 		put(dta + 12, 4, n + 1);
 		ok();
 		return;
@@ -454,8 +455,8 @@ static void dos(uint32_t at)
 		console_out((uint8_t)rd(R_DL, 1));
 		break;
 	case 0x09: { /* write $-terminated string */
-		for (uint32_t a = ds_dx(); M[a] != '$'; a++) {
-			console_out(M[a]);
+		for (uint32_t a = ds_dx(); *guest_ptr(a, 1) != '$'; a++) {
+			console_out(*guest_ptr(a, 1));
 		}
 		break;
 	}
@@ -632,13 +633,13 @@ static void dos(uint32_t at)
 		size_t got = 0;
 		if (h->kind == CD_FILE) {
 			uint32_t left = h->pos < h->size ? h->size - h->pos : 0;
-			got = iso_read(M + base, n < left ? n : left, h->start + h->pos);
+			got = iso_read(guest_ptr(base, n < left ? n : left), n < left ? n : left, h->start + h->pos);
 			h->pos += (uint32_t)got;
 		}
 		else if (h->kind == HOST_FILE || h->kind == CON_IN) {
 			FILE *f = h->kind == CON_IN ? stdin : h->f;
 			fseek(f, 0, SEEK_CUR); /* between writing and reading */
-			got = fread(M + base, 1, n, f);
+			got = fread(guest_ptr(base, n), 1, n, f);
 			if (ferror(f)) {
 				clearerr(f);
 				fail_dos(5);
@@ -667,7 +668,7 @@ static void dos(uint32_t at)
 		}
 		if (h->kind == HOST_FILE) {
 			fseek(h->f, 0, SEEK_CUR); /* between reading and writing */
-			put = fwrite(M + base, 1, n, h->f);
+			put = fwrite(guest_ptr(base, n), 1, n, h->f);
 			fflush(h->f);
 			if (put < n && ferror(h->f)) {
 				clearerr(h->f);
@@ -679,10 +680,10 @@ static void dos(uint32_t at)
 		else { /* the console */
 			FILE *out = h->kind == CON_ERR ? stderr : stdout;
 			if (out == stderr || dos_echo) {
-				fwrite(M + base, 1, n, out);
+				fwrite(guest_ptr(base, n), 1, n, out);
 				fflush(out);
 			}
-			vga_console(M + base, n);
+			vga_console(guest_ptr(base, n), n);
 		}
 		set_ax(put);
 		ok();
@@ -781,7 +782,7 @@ static void dos(uint32_t at)
 	{
 		const char *dir = cwds[DL ? (DL - 1) % 26 : cur_drive];
 		for (size_t i = 0; i <= strlen(dir); i++) {
-			M[ds_si() + i] = (uint8_t)dir[i];
+			*guest_ptr(ds_si() + (uint32_t)i, 1) = (uint8_t)dir[i];
 		}
 	}
 		ok();
@@ -819,11 +820,11 @@ static void dos(uint32_t at)
 		else {
 			host_path(dos, find_dir, sizeof find_dir); /* one search folder at a time */
 		}
-		M[dta] = (uint8_t)CX;
-		memcpy(M + dta + 1, fcb, 11);
+		*guest_ptr(dta, 1) = (uint8_t)CX;
+		memcpy(guest_ptr(dta + 1, 11), fcb, 11);
 		put(dta + 12, 4, 0);
 		find_next();
-		if (wc_trace) fprintf(stderr, "wc: find first \"%.11s\" in %s -> %s\n", fcb, find_dir, (rd(R_CF, 1) ? "nothing" : (char *)M + dta + 0x1e));
+		if (wc_trace) fprintf(stderr, "wc: find first \"%.11s\" in %s -> %s\n", fcb, find_dir, (rd(R_CF, 1) ? "nothing" : (char *)guest_ptr(dta + 0x1e, 13)));
 		break;
 	}
 	case 0x4f: /* find next */
@@ -872,7 +873,7 @@ static void multiplex(uint32_t at)
 		break;
 	case 0x150d: { /* the CD drives' letters into ES:BX */
 		uint32_t a = dos_pm ? wc_sb[0] + (uint32_t)rd(R_BX, 4) : (uint32_t)lin(ES, BX);
-		M[a] = DRIVE_CD;
+		*guest_ptr(a, 1) = DRIVE_CD;
 		if (wc_trace) fprintf(stderr, "wc: MSCDEX drive letters at %05x\n", a);
 		break;
 	}

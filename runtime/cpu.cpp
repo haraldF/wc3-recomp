@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
+#include <set>
 
 #include "host.h"
 #include "wc_rt.h"
@@ -11,6 +13,7 @@ uint8_t M[MEM_SIZE + 16];
 uint64_t wc_icount;
 int wc_trace;
 uint32_t wc_watch, wc_last_ins;
+int wc_strict;
 uint32_t wc_ret_stack[WC_RET_STACK];
 int wc_ret_depth;
 uint32_t wc_image_lo, wc_image_hi;
@@ -308,6 +311,48 @@ void cpu_report(FILE *f)
 [[noreturn]] void cpu_div0(uint32_t at)
 {
 	cpu_fail("divide error at", at);
+}
+
+void cpu_div_overflow(uint32_t at)
+{
+	static std::set<uint32_t> seen;
+	if (wc_strict) cpu_fail("divide overflow (the quotient doesn't fit) at", at);
+	if (!seen.insert(at).second) return;
+	fprintf(stderr, "wc: divide overflow at %05x: the quotient truncated (x86 would fault)\n", at);
+	print_callers(stderr);
+}
+
+void guest_ptr_fail(uint32_t addr, uint64_t size)
+{
+	char what[112];
+	snprintf(what, sizeof what, "a DOS or DPMI call given %llu bytes at %08x, outside memory, after instruction",
+		(unsigned long long)size, addr);
+	cpu_fail(what, wc_last_ins);
+}
+
+uint32_t mem_outside(uint32_t addr, int size, bool write)
+{
+	if (wc_strict) {
+		char what[96];
+		snprintf(what, sizeof what, "%s of %d bytes at %08x, outside memory, by instruction", write ? "write" : "read",
+			size, addr);
+		cpu_fail(what, wc_last_ins);
+	}
+	/* reported once for each instruction; the sound devices' threads read memory too */
+	static std::mutex lock;
+	static std::set<uint32_t> seen;
+	uint32_t at = wc_last_ins;
+	bool first;
+	{
+		std::lock_guard<std::mutex> g(lock);
+		first = seen.insert(at).second;
+	}
+	if (first) {
+		fprintf(stderr, "wc: %s of %d bytes at %08x, outside memory, by instruction %05x: wrapped (the extender would fault)\n",
+			write ? "write" : "read", size, addr, at);
+		print_callers(stderr);
+	}
+	return addr & (MEM_SIZE - 1);
 }
 
 void trace_ins(uint32_t at)

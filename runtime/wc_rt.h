@@ -97,15 +97,34 @@ extern uint32_t wc_sb[6];
 void seg_load(int reg, uint64_t selector);
 uint64_t seg_limit(uint64_t selector); /* LSL: the limit's low word, bit 16 set if the selector is valid */
 uint64_t seg_limit32(uint64_t selector); /* LSL: the whole limit, bit 32 set if the selector is valid */
+/* size bytes of memory at addr, for the runtime to read or write directly (a buffer a DOS or DPMI
+ * call is given). A block that isn't all in memory (a bad pointer or length) stops the program with
+ * the usual report, rather than reach past M; with size 0 any address will do. */
+[[gnu::cold]] [[noreturn]] void guest_ptr_fail(uint32_t addr, uint64_t size);
+static inline uint8_t *guest_ptr(uint32_t addr, uint64_t size)
+{
+	if (size && (addr >= MEM_SIZE || size > MEM_SIZE - addr)) guest_ptr_fail(addr, size);
+	return M + (addr < MEM_SIZE ? addr : 0);
+}
+/* An access at or above MEM_SIZE (the extender would fault): the address wrapped into memory and
+ * reported once for each instruction, or with WC_STRICT the program stops there. */
+extern int wc_strict;
+[[gnu::cold]] uint32_t mem_outside(uint32_t addr, int size, bool write);
+static inline uint32_t mem_addr(uint64_t addr, int size, bool write)
+{
+	uint32_t a = (uint32_t)addr;
+	if (a >= MEM_SIZE) [[unlikely]] a = mem_outside(a, size, write);
+	return a;
+}
 static inline uint64_t mrd32(uint64_t addr, int size)
 {
 	uint64_t v = 0;
-	memcpy(&v, M + ((uint32_t)addr & (MEM_SIZE - 1)), size);
+	memcpy(&v, M + mem_addr(addr, size, false), size);
 	return v;
 }
 static inline void mwr32(uint64_t addr, int size, uint64_t v)
 {
-	uint32_t a = (uint32_t)addr & (MEM_SIZE - 1);
+	uint32_t a = mem_addr(addr, size, true);
 	memcpy(M + a, &v, size);
 	if (wc_watch && wc_watch - a < (uint32_t)size) {
 		watch_hit(a, size, v);
@@ -177,18 +196,33 @@ static inline uint64_t sborrow(uint64_t a, uint64_t b, int size)
 void cpu_report(FILE *f); /* instructions executed and registers */
 [[noreturn]] void cpu_fail(const char *what, uint32_t at);
 void set_flags_word(uint16_t flags); /* the 16-bit FLAGS value into CF, PF, ..., OF */
+/* DIV and IDIV: size is the dividend's (EDX:EAX: 8), the quotient must fit in half of it. When it
+ * doesn't, x86 faults (#DE: the C library's "Divide error", or the extender's exception, and the
+ * game ends); here the quotient is truncated, reported once for each instruction, or with
+ * WC_STRICT the program stops. */
 [[noreturn]] void cpu_div0(uint32_t at);
-static inline uint64_t udiv(uint64_t a, uint64_t b, uint32_t at) { if (!b) cpu_div0(at); return a / b; }
+[[gnu::cold]] void cpu_div_overflow(uint32_t at);
+static inline uint64_t udiv(uint64_t a, uint64_t b, int size, uint32_t at)
+{
+	if (!b) cpu_div0(at);
+	uint64_t q = a / b;
+	if (size >= 2 && shr(q, 4 * (uint64_t)size)) cpu_div_overflow(at);
+	return q;
+}
 static inline uint64_t urem(uint64_t a, uint64_t b, uint32_t at) { if (!b) cpu_div0(at); return a % b; }
 static inline uint64_t sdiv(uint64_t a, uint64_t b, int size, uint32_t at)
 {
 	if (!b) cpu_div0(at);
-	return (uint64_t)(sx(a, size) / sx(b, size));
+	int64_t x = sx(a, size), y = sx(b, size);
+	uint64_t q = y == -1 ? 0 - (uint64_t)x : (uint64_t)(x / y); /* INT64_MIN / -1 wraps */
+	if (size >= 2 && sx(q, size / 2) != (int64_t)q) cpu_div_overflow(at);
+	return q;
 }
 static inline uint64_t srem(uint64_t a, uint64_t b, int size, uint32_t at)
 {
 	if (!b) cpu_div0(at);
-	return (uint64_t)(sx(a, size) % sx(b, size));
+	int64_t y = sx(b, size);
+	return y == -1 ? 0 : (uint64_t)(sx(a, size) % y);
 }
 
 /* Enter the recompiled code: run() at an address computed by the program (e.g. an indirect call),

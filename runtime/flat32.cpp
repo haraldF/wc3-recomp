@@ -401,7 +401,7 @@ static void pharlap(uint32_t at)
 		break;
 	case 0x31: { /* read (ECX 0) or write (1) the descriptor of selector BX at DS:EDX (8 bytes) */
 		unsigned i = (uint16_t)ebx >> 3;
-		uint8_t *d = M + ds + edx;
+		uint8_t *d = guest_ptr(ds + edx, 8);
 		if (i >= NDESC) {
 			set_cf(1);
 			break;
@@ -442,17 +442,19 @@ static void pharlap(uint32_t at)
 		break;
 	case 0x20: { /* memory statistics into DS:EDX (100 bytes): +0Ch the 4 KB pages the program may have
 		* (the C library's startup takes the program's memory, PSP +5Ch, from them) */
-		memset(M + ds + edx, 0, 100);
+		uint8_t *s = guest_ptr(ds + edx, 100);
+		memset(s, 0, 100);
 		uint32_t pages = (PROGRAM_MAX + MEM_SIZE - heap_next) / 4096; /* the program's and what is left */
-		memcpy(M + ds + edx + 0x0c, &pages, 4);
+		memcpy(s + 0x0c, &pages, 4);
 		break;
 	}
 	case 0x26: { /* configuration into DS:EBX: the PSP, environment and first-MB selectors at +104h..
 		* (+0D8h zero: no real-mode transfer buffer needed) */
 		uint32_t b = ds + ebx;
-		memset(M + b, 0, 0x180);
+		uint8_t *c = guest_ptr(b, 0x180);
+		memset(c, 0, 0x180);
 		uint16_t sels[] = { SEL_PSP, SEL_ENV, SEL_LOW };
-		memcpy(M + b + 0x104, sels, sizeof sels);
+		memcpy(c + 0x104, sels, sizeof sels);
 		break;
 	}
 	case 0x2b: /* page locking (BH 5/6: lock/unlock, 9/10 for DOS memory): memory never pages out here */

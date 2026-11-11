@@ -15,7 +15,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { findGhidra, runHeadless } from "./ghidra.ts";
@@ -92,14 +92,29 @@ function writeDriverList(drivers: Driver[]): void {
 }
 const gameDir = path.dirname(isoPath);
 
+// p-code the generator has no translation for (none so far). More means code it can't translate.
+const UNHANDLED_OPS = 0;
+/** Runs the generator, which writes its summary (counts) last: analyzeHeadless succeeds even when
+ * the script throws, so without the summary the generator didn't finish. */
+async function generate(args: string[], summaryFile: string, what: string): Promise<void> {
+  rmSync(summaryFile, { force: true });
+  await runHeadless(findGhidra(), args);
+  if (!existsSync(summaryFile)) throw new Error(`the generator (WcRecomp.java) didn't finish ${what}: see Ghidra's output above`);
+  const s = JSON.parse(readFileSync(summaryFile, "utf8")) as { unhandled: number };
+  if (s.unhandled > UNHANDLED_OPS) {
+    throw new Error(`the generator met ${s.unhandled} p-code ops it can't translate in ${what} (${UNHANDLED_OPS} are known): ` +
+      'see "unhandled" in out/recomp/');
+  }
+}
+
 const doRecomp = async (): Promise<void> => {
   mkdirSync(recompDir, { recursive: true });
-  await runHeadless(findGhidra(), [
+  await generate([
     projectDir, projectName,
     "-process", path.basename(flatImage), "-noanalysis", "-readOnly",
     "-scriptPath", scriptPath,
     "-postScript", "WcRecomp.java", recompDir, entriesFile,
-  ]);
+  ], path.join(recompDir, "summary.json"), "the program");
   const drivers = readDrivers();
   // A driver is recompiled only when its bytes, its entries or the generator changed (a Ghidra run
   // per driver took most of each discover round, and new entries are mostly the program's).
@@ -117,12 +132,12 @@ const doRecomp = async (): Promise<void> => {
     const stampFile = path.join(recompDir, `drv_${d.name}.stamp`);
     if (existsSync(path.join(recompDir, `drv_${d.name}.cpp`)) && existsSync(stampFile) &&
       readFileSync(stampFile, "utf8") === stamp) continue;
-    await runHeadless(findGhidra(), [
+    await generate([
       projectDir, `${projectName}/loaded`,
       "-process", d.file, "-noanalysis", "-readOnly",
       "-scriptPath", scriptPath,
       "-postScript", "WcRecomp.java", "driver", recompDir, d.name, entriesFile,
-    ]);
+    ], path.join(recompDir, `summary_${d.name}.json`), `driver ${d.name}`);
     writeFileSync(stampFile, stamp);
   }
   writeDriverList(drivers);

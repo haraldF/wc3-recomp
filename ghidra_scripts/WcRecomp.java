@@ -139,6 +139,7 @@ public class WcRecomp extends GhidraScript {
 			writeDriverTables(out, owner);
 			println(String.format("WcRecomp: driver %s: %d functions + %d fragments, %d instructions; %d unhandled p-code ops",
 				driver, functions.size(), fragments.size(), owner.size(), unhandled));
+			writeSummary(out.resolve("summary_" + driver + ".json"), functions.size(), fragments.size(), owner.size());
 			return;
 		}
 		// The build compiles every file here: remove those that no longer have code.
@@ -158,6 +159,13 @@ public class WcRecomp extends GhidraScript {
 		println(String.format("WcRecomp: %d functions + %d discovered fragments, %d instructions in %d files; " +
 			"%d far jump fixes, %d IRET fixes, %d LSL fixes, %d unhandled p-code ops", functions.size(), fragments.size(),
 			owner.size(), files.size(), farJumpFixes, iretFixes, lslFixes, unhandled));
+		writeSummary(out.resolve("summary.json"), functions.size(), fragments.size(), owner.size());
+	}
+
+	/** What cli.ts checks afterwards (a script's failure doesn't fail analyzeHeadless): written last. */
+	private void writeSummary(Path file, int functions, int fragments, int instructions) throws Exception {
+		Files.writeString(file, String.format("{ \"functions\": %d, \"fragments\": %d, \"instructions\": %d, " +
+			"\"unhandled\": %d }\n", functions, fragments, instructions, unhandled));
 	}
 
 	/**
@@ -504,7 +512,9 @@ public class WcRecomp extends GhidraScript {
 			case PcodeOp.INT_AND: return set(out, a + " & " + b, uniques);
 			case PcodeOp.INT_OR: return set(out, a + " | " + b, uniques);
 			case PcodeOp.INT_XOR: return set(out, a + " ^ " + b, uniques);
-			case PcodeOp.INT_DIV: return set(out, "udiv(" + a + ", " + b + ", 0x" + Long.toHexString(at) + ")", uniques);
+			// DIV and IDIV: the size is the dividend's, whose quotient must fit in half of it (wc_rt.h)
+			case PcodeOp.INT_DIV:
+				return set(out, "udiv(" + a + ", " + b + ", " + as + ", 0x" + Long.toHexString(at) + ")", uniques);
 			case PcodeOp.INT_REM: return set(out, "urem(" + a + ", " + b + ", 0x" + Long.toHexString(at) + ")", uniques);
 			case PcodeOp.INT_SDIV:
 				return set(out, "sdiv(" + a + ", " + b + ", " + as + ", 0x" + Long.toHexString(at) + ")", uniques);

@@ -121,6 +121,13 @@ generated and ignored.
   `WC_MOUSE=1 WC_KEYS=3000:+esc,3006:-esc,5000:+esc,5006:-esc,9000:@160.185,9300:@160.185,
   9400:+lmb,9500:-lmb` goes to Flight Control (a click held ~100 ticks: ticks are ~860 Hz here, and
   a 6-tick click was too short for the game's frame).
+- A new game (no saves) to space, headless on the instruction clock (from wc3w-recomp's script for
+  the same path, scaled to 320x200): after the Flight Control click above, `11500:+esc,11506:-esc`
+  (the deck officer), Attend BRIEFING `13000:@15.83,13300:@15.83,13400:+lmb,13500:-lmb`, Esc at 18200
+  and 23300, a wingman `28500:+lmb,28600:-lmb`, Esc at 32000, 37000, 42000, Fly MISSION
+  `46000:@306.100,46300:@306.100,46400:+lmb,46500:-lmb`, Esc at 51000 past the launch, `62000:+a,
+  62100:-a` (each Esc held 6 ticks): in space under autopilot at 80000 (45 G instructions, about two
+  minutes). No divide overflow and no access outside memory on the way.
 - Loading a save (`00000000.WSG` + `WSG_NDX.WSG` in the folder's root; the callsign is in its PLYR
   chunk): Flight Control's Main Terminal (180,40), the callsign + Enter, Duty Logs (60,155), the slot
   (first at 75,52), Load (50,176): "GAME LOADED.", Return (255,176), Logoff (160,176). Scripted after
@@ -178,6 +185,19 @@ generated and ignored.
   returns to becomes a C return. A RET/IRET to an address a frame further up expects unwinds to it
   (`ret_to`, `wc_unwind`; each call site does `if (pop_ret()) return;`): the timer handler's last
   "callback" (a31c7) ends the interrupt with IRETD instead of returning.
+- Division: every `INT_DIV`/`INT_SDIV` comes from `DIV`/`IDIV`, whose quotient must fit in half the
+  dividend (`udiv`/`sdiv` get its size). The CPU faults (#DE) when it doesn't, and under the
+  extender the game ends; here the quotient is truncated and the instruction reported once ("wc:
+  divide overflow at"); `WC_STRICT=1` stops there. `INT64_MIN / -1` wraps. The fixed-point helpers
+  at A7560h (`a * 256 / b`, `a * b / c`) are the ones the Wing Commander IV enhancement patch
+  replaces in WC4W.EXE because they overflowed there (wc4w-recomp's `fixes.cpp`).
+- Memory at or above MEM_SIZE (64 MB; the extender would fault) wraps into memory and is reported
+  once for each instruction ("wc: read of 4 bytes at ..., outside memory"); `WC_STRICT=1` stops
+  there. A DOS or DPMI call's buffer that isn't all in memory (`guest_ptr`) always stops the program.
+- `npm run recomp` checks that the generator finished: analyzeHeadless exits 0 even when a script
+  throws, so `WcRecomp.java` writes `out/recomp/summary.json` (`summary_<driver>.json` for a driver)
+  last, and `cli.ts` fails without it or on more unhandled p-code ops than the 0 known
+  (`UNHANDLED_OPS`).
 
 ## Code loaded at runtime (drivers)
 
